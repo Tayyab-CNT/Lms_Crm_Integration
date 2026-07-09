@@ -1,31 +1,7 @@
 import React, { useState } from "react";
 import { Loader2, Eye, EyeOff } from "lucide-react";
 
-/**
- * LoginScreen
- * -----------
- * Talks to the real backend: POST {API_BASE}/auth/login with { email, password }.
- *
- * Role handling: your backend may not return a `role` field yet. This
- * component checks several common shapes (`role`, `data.role`, `user.role`)
- * and falls back to "user" (the lower-privilege view) if none is present —
- * safer than silently defaulting to admin. Once your /auth/login response
- * shape is finalized, just adjust `extractRole()` below to match it exactly.
- */
-
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:3000";
-
-function extractRole(payload) {
-  // Adjust this if your backend nests the role differently, e.g.
-  // payload.user.role, payload.data.user.role, payload.account.type, etc.
-  return (
-    payload?.role ||
-    payload?.user?.role ||
-    payload?.data?.role ||
-    payload?.data?.user?.role ||
-    "user" // safe default until the backend confirms a role field
-  );
-}
 
 export default function LoginScreen({ onLogin }) {
   const [email, setEmail] = useState("");
@@ -40,22 +16,68 @@ export default function LoginScreen({ onLogin }) {
     setLoading(true);
 
     try {
-      const res = await fetch(`${API_BASE}/auth/login`, {
+      // Step 1: Login to get token
+      const loginRes = await fetch(`${API_BASE}/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ email: email.trim(), password }),
       });
 
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({}));
+      if (!loginRes.ok) {
+        const body = await loginRes.json().catch(() => ({}));
         throw new Error(body?.message || "Incorrect email or password.");
       }
 
-      const data = await res.json();
-      const role = extractRole(data);
-      const user = data.user || data.data?.user || data;
+      const loginData = await loginRes.json();
+      const token = loginData.access_token;
 
-      onLogin({ ...user, role, token: data.access_token || data.token });
+      console.log("Login Response:", loginData);
+      console.log("Token:", token);
+
+      // Step 2: Get all users to find the logged-in user
+      const usersRes = await fetch(`${API_BASE}/users`, {
+        headers: {
+          "Authorization": `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+      });
+
+      if (!usersRes.ok) {
+        throw new Error("Could not fetch user profile.");
+      }
+
+      const allUsers = await usersRes.json();
+      const userData = allUsers.find(u => u.email === email.trim());
+      
+      if (!userData) {
+        throw new Error("User not found.");
+      }
+
+      console.log("User Data:", userData);
+     console.log("Final User Object:", {
+     id: userData.id,
+     name: userData.name,
+     email: userData.email,
+     role: userData.role || "agent",
+     token: token,
+     });
+
+      // Step 3: Pass complete user object to App
+      onLogin({
+        id: userData.id,
+        name: userData.name,
+        email: userData.email,
+        role: userData.role ? userData.role.toLowerCase() : "agent",
+        manager_id: userData.manager_id || null,
+        moodleUsername: userData.moodleUsername || userData.email,
+        token: token,
+        initials: (userData.name || "?")
+          .split(" ")
+          .map((p) => p[0])
+          .join("")
+          .slice(0, 2)
+          .toUpperCase(),
+      });
     } catch (err) {
       setError(err.message || "Something went wrong. Please try again.");
     } finally {
@@ -150,14 +172,9 @@ export default function LoginScreen({ onLogin }) {
   );
 }
 
-/**
- * Quiet line-art mark — built from the product's real concepts (a roster
- * of records syncing outward) rather than a generic illustration.
- */
 function RosterMark() {
   return (
     <svg width="100%" height="170" viewBox="0 0 360 170" fill="none">
-      {/* roster rows */}
       {[0, 1, 2, 3].map((i) => (
         <g key={i} transform={`translate(0, ${i * 34})`}>
           <circle cx="14" cy="14" r="6" stroke="#C9C6B8" strokeWidth="1.3" fill="none" />
@@ -165,12 +182,8 @@ function RosterMark() {
           <line x1="34" y1="18" x2="100" y2="18" stroke="#E4E1D8" strokeWidth="2" strokeLinecap="round" />
         </g>
       ))}
-
-      {/* sync arrow bridging to the right side */}
       <line x1="200" y1="68" x2="300" y2="68" stroke="#C9A961" strokeWidth="1.4" strokeDasharray="3 4" />
       <circle cx="300" cy="68" r="3" fill="#C9A961" />
-
-      {/* destination node */}
       <rect x="318" y="50" width="36" height="36" rx="8" stroke="#13182B" strokeWidth="1.6" fill="none" />
       <path d="M330 68a6 6 0 1 0 6-6" stroke="#13182B" strokeWidth="1.4" strokeLinecap="round" />
     </svg>

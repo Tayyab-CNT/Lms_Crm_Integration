@@ -20,8 +20,16 @@ import {
   BookOpen,
   Circle,
 } from "lucide-react";
-import { fetchTeamProgress, CourseRow, LearningButton } from "./progressData";
-
+// At the top, update imports
+import { 
+  fetchTeamProgress, 
+  CourseRow, 
+  LearningButton,
+  fetchAvailableCourses,
+  enrollUserInCourse,
+  enrollTeamInCourse,
+  createUser,
+} from "./progressData";
 // ─── Design tokens (match screenshot exactly) ────────────────────────────────
 const NAVY    = "#13182B";
 const BORDER  = "#E8E8E6";
@@ -192,30 +200,24 @@ function AssignCourseModal({ user, member, onClose, onSuccess }) {
   const [done, setDone] = useState(false);
   const [err, setErr] = useState("");
 
-  useEffect(() => {
-    fetch(`${API}/users/courses`, { headers: authHeaders(user) })
-      .then(r => r.json())
-      .then(data => { setCourses(Array.isArray(data) ? data : []); setLoadingC(false); })
-      .catch(() => { setErr("Could not load courses from Moodle."); setLoadingC(false); });
-  }, [user]);
+// In AssignCourseModal component
+useEffect(() => {
+  fetchAvailableCourses(user)
+    .then(data => { setCourses(data); setLoadingC(false); })
+    .catch(() => { setErr("Could not load courses from Moodle."); setLoadingC(false); });
+}, [user]);
 
-  async function handleEnroll() {
-    if (!selectedId) return;
-    setEnrolling(true); setErr("");
-    try {
-      const res = await fetch(`${API}/users/${member.id}/enroll`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders(user) },
-        body: JSON.stringify({ courseId: Number(selectedId) }),
-      });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body?.message || `Error ${res.status}`);
-      setDone(true);
-      setTimeout(() => { onSuccess(); onClose(); }, 1500);
-    } catch (e) {
-      setErr(e.message || "Enrollment failed.");
-    } finally { setEnrolling(false); }
-  }
+async function handleEnroll() {
+  if (!selectedId) return;
+  setEnrolling(true); setErr("");
+  try {
+    const result = await enrollUserInCourse(user, member.id, Number(selectedId));
+    setDone(true);
+    setTimeout(() => { onSuccess(); onClose(); }, 1500);
+  } catch (e) {
+    setErr(e.message || "Enrollment failed.");
+  } finally { setEnrolling(false); }
+}
 
   return (
     <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 2000 }}>
@@ -275,29 +277,24 @@ function AssignTeamCourseModal({ user, manager, onClose, onSuccess }) {
   const [results, setResults] = useState([]);
   const [err, setErr] = useState("");
 
-  useEffect(() => {
-    fetch(`${API}/users/courses`, { headers: authHeaders(user) })
-      .then(r => r.json())
-      .then(data => { setCourses(Array.isArray(data) ? data : []); setLoadingC(false); })
-      .catch(() => { setErr("Could not load courses."); setLoadingC(false); });
-  }, [user]);
+// In AssignTeamCourseModal component, replace the useEffect:
+useEffect(() => {
+  fetchAvailableCourses(user)
+    .then(data => { setCourses(data || []); setLoadingC(false); })
+    .catch(() => { setErr("Could not load courses."); setLoadingC(false); });
+}, [user]);
 
-  async function handleEnroll() {
-    if (!selectedId) return;
-    setEnrolling(true); setErr("");
-    try {
-      const res = await fetch(`${API}/users/manager/${manager.id}/assign-course-team`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders(user) },
-        body: JSON.stringify({ courseId: Number(selectedId) }),
-      });
-      const body = await res.json();
-      if (!res.ok) throw new Error(body?.message || `Error ${res.status}`);
-      setResults(body.results || []); setDone(true);
-    } catch (e) {
-      setErr(e.message || "Team enrollment failed.");
-    } finally { setEnrolling(false); }
-  }
+async function handleEnroll() {
+  if (!selectedId) return;
+  setEnrolling(true); setErr("");
+  try {
+    const result = await enrollTeamInCourse(user, manager.id, Number(selectedId));
+    setResults(result.results || []);
+    setDone(true);
+  } catch (e) {
+    setErr(e.message || "Team enrollment failed.");
+  } finally { setEnrolling(false); }
+}
 
   return (
     <div onClick={onClose} style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.4)", display: "flex", alignItems: "center", justifyContent: "center", zIndex: 2000 }}>
@@ -449,31 +446,26 @@ function CreateUserModal({ currentUser, managers, onClose, onSuccess }) {
   const isAdmin = currentUser.role === "admin";
   function set(k, v) { setForm(f => ({ ...f, [k]: v })); }
 
-  async function handleSubmit() {
-    if (!form.name.trim() || !form.email.trim() || !form.password.trim()) {
-      setErr("Name, email and password are required."); return;
-    }
-    setLoading(true); setErr("");
-    try {
-      const body = {
-        name: form.name.trim(), email: form.email.trim(), password: form.password,
-        ...(isAdmin && { role: form.role }),
-        ...(isAdmin && form.role === "agent" && form.managerId && { managerId: Number(form.managerId) }),
-      };
-      const res = await fetch(`${API}/users/create-agent`, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...authHeaders(currentUser) },
-        body: JSON.stringify(body),
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data?.message || `Error ${res.status}`);
-      setWarning(data?.moodleWarning || null);
-      setDone(true);
-      setTimeout(() => { onSuccess(); onClose(); }, 1800);
-    } catch (e) {
-      setErr(e.message || "Could not create user.");
-    } finally { setLoading(false); }
+async function handleSubmit() {
+  if (!form.name.trim() || !form.email.trim() || !form.password.trim()) {
+    setErr("Name, email and password are required."); return;
   }
+  setLoading(true); setErr("");
+  try {
+    const userData = {
+      name: form.name.trim(),
+      email: form.email.trim(),
+      password: form.password,
+      role: form.role,
+      moodleUsername: form.email.trim().split('@')[0], // Generate username from email
+    };
+    await createUser(currentUser, userData);
+    setDone(true);
+    setTimeout(() => { onSuccess(); onClose(); }, 1800);
+  } catch (e) {
+    setErr(e.message || "Could not create user.");
+  } finally { setLoading(false); }
+}
 
   const inp = { width: "100%", padding: "10px 12px", border: `1.5px solid ${BORDER}`, borderRadius: 9, fontSize: 13.5, color: NAVY, background: "#fff", outline: "none", boxSizing: "border-box", fontFamily: "inherit" };
   const lbl = { fontSize: 11.5, fontWeight: 700, color: MUTED, display: "block", marginBottom: 6, letterSpacing: "0.04em" };
@@ -800,11 +792,17 @@ export default function AdminDashboard({ user, onLogout }) {
   const [showOwnTeamAssign, setShowOwnTeamAssign] = useState(false);
 
   const loadTeam = useCallback(() => {
-    setLoading(true); setError("");
-    fetchTeamProgress(user)
-      .then(data => { setTeam(data); setLoading(false); })
-      .catch(e => { setError(e.message || "Could not load team progress."); setLoading(false); });
-  }, [user]);
+  setLoading(true); setError("");
+  fetchTeamProgress(user)
+    .then(data => { 
+      setTeam(data || []); 
+      setLoading(false); 
+    })
+    .catch(e => { 
+      setError(e.message || "Could not load team progress."); 
+      setLoading(false); 
+    });
+}, [user]);
 
   useEffect(() => { loadTeam(); }, [loadTeam]);
 
